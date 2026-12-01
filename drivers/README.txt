@@ -69,6 +69,12 @@ materialize_bulk_run.py: Same for every star of a gathered run in one
   pass (buckets read once, spline fits in parallel); --id-prefix sets the
   filename label (TIC, GaiaDR3, ...).  Writes summary.csv (one row per
   catalog star; n == 0 means no coverage).
+export_bulk_sample.py: Package a random sample of a gathered run with a
+  viz build as self-contained parquets for hand-off (stars.parquet: ids,
+  TARS/Gaia metadata, viz summary, empfit columns and the 76-bin spectrum
+  as spec_{flux,err,n,model}_NN; bins.parquet; rows.parquet: every
+  per-image row with qr, week_cam, obs_id; README.txt).  Draws from stars
+  with n_good > 0 with a fixed seed; --no-rows skips the bucket scan.
 plot_bulk_qa.py: QA plots from a materialized run: <star>_spline.png per
   star (or _spectrum.png without a spline product), each with the
   circphot-style 64 px cutout inset from the image nearest
