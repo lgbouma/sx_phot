@@ -6,6 +6,49 @@ bulk_products.py; drivers/build_image_index.py, run_bulk_phot.py,
 gather_bulk_phot.py, materialize_bulk_star.py; scripts/run_bulk_phot_tars.sh.
 
 In flight
+  [ ] Move to DR1 + qr3 (IRSA DR1 released 2026-11-12; qr2 is already
+      gone from ObsCore and stays downloadable only to 2027-02).  DR1 =
+      s3://nasa-irsa-spherex/dr1/level2/, 2025W17_4B-2026W20_1A, 110
+      weeks, 1,179,406 files, 76.9 TB, all l2b-v27 (VERSION 7.0.5, EPSF
+      table like qr3, no PSF cube; 22,144 exposures not in our qr2
+      copy).  qr3 on S3 also backfilled 2026W20_2A-2026W29_2A (208,681
+      files, 13.6 TB) that get_spherex.sh skipped (DOWNLOAD_BACKFILL=0).
+      Done 2026-11-13: get_spherex.sh discovers dr*/ prefixes, pulls the
+      backfills of BACKFILL_TAGS="dr1 qr3" and records
+      LOGS/state/dirs_<tag>.txt; image_index uses release codes (qrN = N,
+      drN = 9 + N, DR1 = 10), joins ObsCore rows by (obs_id, det,
+      release) and takes --extra-obscore-csv for the qr2 rows IRSA
+      dropped.  Pull started 12:03 (unit sx-getdr1, 90.5 TB against
+      106.2 TB free, 15.7 TB margin; guard stops it under 3 TB).  qr3
+      stage done 2026-11-14 23:49 (208,681 files verified by size);
+      unit sx-retire-qr2 then removed the 19 qr2 l2b-v25 dirs
+      2026W20_2A-2026W29_2A (209,674 files, 14.95 TB; record in
+      scripts/LOGS/state/retired_qr2.txt).  DR1 stage started 23:49
+      with 107.8 TB free against 76.9 TB to go.  Those weeks' qr2 rows
+      in the index point at deleted files until the index is rebuilt.
+      2026-11-22 19:24: the system OOM killer (another user's ~240 GB of
+      jobs) killed s5cmd at 2026W11_2A with 998,449/1,179,406 files on
+      disk; the 2026-11-23 06:31 cron run (uncapped, log
+      scripts/LOGS/cron_spherex_imagegetter_20261123.log) is pulling the
+      new qr3 weeks 2026W41_1A/2B (21,690 files) and then the remaining
+      181,051 DR1 files (11.7 TB, weeks 2026W11_2A-2026W20_1A).
+      DR1 pull finished 2026-11-25 04:40; the 2026-11-26 and 2026-11-27
+      nightly runs re-compared all 1,179,406 files by size with nothing
+      left to download.  dr1 added to SKIP_TAGS 2026-11-27.  /ar0 has
+      26 TB free.
+      Index rebuilt 2026-11-28 (3,038,970 rows; DR1 1,179,406 and
+      qr3 492,234 all local; the 208,674 deleted qr2-tail rows have a
+      null path).
+      tars4_v1 (TARS table 4 on DR1 + qr3, 1,671,640 images) started
+      2026-11-29 10:38, unit sx-tars4v1, 16 workers sized to the cores
+      Facundo's jobs left free; photometry then gather in run.sh.
+      Frozen 2026-11-29 11:36 at shard 18/1686 while Facundo's DR1 PSF
+      run used the disk; restarted 2026-11-30 14:29 with 48 workers at
+      11.3 files/s (photometry ETA ~2026-12-02 07:00, then gather).
+      Next: finish tars4_v1 and rebuild its viz/ml products, re-run the
+      other bulk runs on DR1 + qr3, redo the
+      delta-flat on DR1 residuals, then delete the rest of qr2 (about
+      76 TB) with the same script.
   [ ] SDF/NDF transit + CPV crossmatch (2026-11-10, first pass in
       results/deepfield_xmatch_20261110/): 35 hot-Jupiter TOIs (P<5 d,
       Rp>7 Re) with >1000 images; 18 not in any bulk run -> run a small
@@ -79,17 +122,11 @@ In flight
       in crowded young-star fields (median 23 Gaia components per box),
       i.e. ~4-5 days on 76 cores for the 3.6B tars4 rows.  Profile and
       vectorise the stamp rendering before any TARS-scale PSF run.
-  [ ] local slim Gaia DR3 copy for PSF neighbour lists: being fetched
-      since 2026-11-10 21:31 into /ar0/GAIA/gaia_dr3_slim (unit
-      sx-gaia-slim; restarted after the source_id rounding fix;
-      drivers/fetch_gaia_slim.py, Heidelberg ARI TAP, 10M rows per job
-      in source_id order; part 0: 10M rows in 273 s, 389 MB, so ~14 h
-      and ~70 GB for 1.81e9 sources; the ESA CDN is IPv6-only and unreachable from wh3).
-      sx_phot.gaia_slim.GaiaSlim.cone works on the parts (brute-force
-      checked) at ~0.2 s per cone with 512k-row row groups; parts now
-      use 65k rows.  Still to do: a vectorised neighbour builder
-      (targets sorted by HEALPix, one pass per part) to replace
-      drivers/query_gaia_neighbours.py for TARS-scale lists.
+  [ ] Gaia neighbour lists from the local slim copy (complete
+      2026-11-11, /ar0/GAIA/gaia_dr3_slim, see DONE.txt): a vectorised
+      neighbour builder (targets sorted by HEALPix, one pass per part)
+      to replace drivers/query_gaia_neighbours.py for TARS-scale PSF
+      lists; GaiaSlim.cone is 0.1-0.6 s per target, too slow for 7.5M.
   [ ] PSF mode reads whole images, as the aperture path does; for
       sparse target lists, memory-mapped box reads would be faster.
   [ ] PSF mode on qr3 (fixed 2026-11-10, see DONE.txt): the EPSF is

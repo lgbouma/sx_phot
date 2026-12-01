@@ -435,3 +435,55 @@ DONE (running history; see TODO.txt for the roadmap)
   correction; a multiplicative row/column line term (up to 30% in
   det 3) persists in qr3; converged det 4/5 maps reach held-out
   ratios 0.718 and 0.619.
+
+2026-11-11  Local slim Gaia DR3 copy complete (/ar0/GAIA/gaia_dr3_slim,
+  unit sx-gaia-slim, 2026-11-10 21:31 to 2026-11-11 15:03): 182 parts,
+  1,811,709,771 rows (all of DR3), 62 GB; manifest contiguous in
+  source_id; cone searches at 0.1-0.6 s (60 arcsec) return sensible
+  fields at Vega, the Galactic centre and the SGP.
+
+2026-11-13  SPHEREx DR1 adopted (IRSA release of 2026-11-12: the qr2
+  weeks reprocessed with l2b-v27 / VERSION 7.0.5, EPSF table, no PSF
+  cube; qr2 dropped from ObsCore).  scripts/get_spherex.sh now
+  discovers dr*/ prefixes, downloads the backfills of BACKFILL_TAGS
+  ("dr1 qr3": DR1 and the 19 qr3 weeks 2026W20_2A-2026W29_2A that had
+  been skipped) and records LOGS/state/dirs_<tag>.txt.  image_index
+  uses release codes (qrN = N, drN = 9 + N, DR1 = 10), gives each local
+  file its release from the version dir, joins ObsCore by (obs_id, det,
+  release) and takes --extra-obscore-csv for the qr2 rows (tests
+  added).  Pull of 1,388,087 files (90.5 TB) started 12:03 under unit
+  sx-getdr1; wh3's 1 GbE link gives 113 MB/s, so about nine days.
+  Added scripts/retire_superseded_weeks.py (verify the new release's
+  files by size, then delete the old tag's dirs, all or nothing; tests
+  added) and armed it as unit sx-retire-qr2 to drop the 19 qr2 tail
+  weeks after the qr3 backfill lands.
+
+2026-11-14 qr3 backfill landed and the qr2 tail was retired.  The
+  qr3 stage of the pull finished 23:49 (208,681 files, 1.4 days);
+  sx-retire-qr2 verified every file by size and removed the 19 qr2
+  l2b-v25 dirs 2026W20_2A-2026W29_2A (209,674 files, 14.95 TB) by
+  23:58.  The DR1 stage started with 107.8 TB free for 76.9 TB.
+
+2026-11-15 Lecture hand-off sample built.  drivers/export_bulk_sample.py
+  (tests added) packages a random sample of a gathered run as
+  stars.parquet (metadata, viz summary, empfit, 76-bin spectrum),
+  bins.parquet and rows.parquet.  10,000 tars4_v0 stars (seed 20261115)
+  in /ar0/SPHEREX/bulkphot/tars4_v0/samples/lecture_1e4/: 4.83M rows,
+  221 MB + 14 MB, five minutes to build.
+
+2026-11-25  SPHEREx DR1 mirror complete.  The pull (started 2026-11-13,
+  OOM-killed by another user's jobs on 2026-11-22 19:24 at 998k of
+  1,179,406 files, resumed by the 2026-11-23 cron run) finished
+  2026-11-25 04:40.  The 2026-11-26 and 2026-11-27 nightly runs
+  re-compared every DR1 file by size and found nothing to download.
+  dr1 added to SKIP_TAGS in scripts/get_spherex.sh (2026-11-27).  qr3
+  is at 45 weeks (to 2026W42_2A).  /ar0: 26 TB free.  Next: rebuild
+  the image index on DR1 + qr3, re-run the bulk photometry, then retire
+  the rest of qr2.
+
+2026-11-28  Image index rebuilt on DR1 + qr3 (unit sx-index, 16
+  workers, 10 min): fresh ObsCore snapshot obscore_20261128.csv plus
+  obscore_20261102.csv for qr2.  3,038,970 rows: qr2 1,367,330
+  (1,158,656 local), qr3 492,234, DR1 1,179,406, all local; no
+  duplicate (obs_id, det, qr).  Old index kept as
+  /ar0/SPHEREX/index/image_index_20261104_qr2qr3.parquet.

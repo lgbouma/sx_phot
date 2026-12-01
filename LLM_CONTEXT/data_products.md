@@ -28,9 +28,15 @@ anything else large) under `systemd-run --user -p MemoryMax=64G
 |---|---|---|---|
 | `/ar0/SPHEREX/bulkphot/tars_v0` | TARS table 2 (`/ar0/local/TARS/tars_table_2.feather`) | 1,046,317 | complete through the 2026-11-03 download; 550.3M rows, 1022 buckets |
 | `/ar0/SPHEREX/bulkphot/tars4_v0` | TARS table 4, de-duplicated (`/ar0/local/TARS/zenodo_19917941/tars_table_4_unique_stars.parquet`) | 7,481,030 | complete 2026-11-05 (images through the 2026-11-03 download, 2026W40): 3.57B rows, 7306 buckets, 164 GB bystar/; identical rows to tars_v0 for shared stars; 200-star QA sample in `qa_sample/` (csv + plots); supersedes tars_v0 (table 2 is a subset).  viz/ and ml/ products built 2026-11-06 (see ML products); sx-viz still serves tars_v0 |
+| `/ar0/SPHEREX/bulkphot/tars4_v1` | same catalog as tars4_v0, DR1 + qr3 images only (`input_index_dr1qr3.parquet`, 1,671,640 images: DR1 1,179,406, qr3 492,234 to 2026W42_2A) | 7,481,030 | photometry started 2026-11-29 10:38 (unit sx-tars4v1, `run.sh`, 16 workers, 64 GB cap; shares the disk with Facundo's DR1 PSF run); gather follows in the same unit |
 | `/ar0/SPHEREX/bulkphot/spyglass_viia_psp_v0` | collaborator list (`/ar0/local/sx-targets/spyglass_viia_psp_members_minimal.csv`, Gaia DR3 ids) | 1,161 | complete; `csv/` is the hand-off |
 | `/ar0/PROJ/fperezpa/spyglass_full_psf/run_psf` | SPYGLASS-IV members with Psp > 0.5 (`../spyglass4_psp_astrometry.csv`, Gaia DR3 ids, epoch 2016.0) | 183,458 | complete 2026-11-07 (Facundo Perez Paolino): aperture plus Gaia-forced PSF photometry (`--psf`, `psf_*` columns), 74.6M rows, 1434 buckets of 128 stars, 15 GB; neighbour table `../neighbours.parquet` (1.4 GB); SED fits in `../sed/` |
 | `/ar0/SPHEREX/bulkphot/deepfield_psf_v0` | SDF/NDF crossmatch (`input_catalog.parquet`, `sample` column): 35 hot-Jupiter TOIs (P<5 d, Rp>7 Re), 5 CPVs, 3401 TARS table 4 rotators with P<1 d; all with >=1000 images | 3,436 | complete 2026-11-11 00:28 (`run.sh`; 1.6M files in 7.6 h, 0 failed): 24.4M rows, 27 buckets of 128 stars: aperture plus Gaia-forced PSF (`--psf`, `neighbours.parquet`), 128 stars per bucket; overlapped the in-place PSF header repair (fix_psf_headers.py), so a handful of qr2 rows read mid-repair may have uncorrected zones; coverage tables and the first-pass transit and CPV analysis in `/ar0/PROJ/luke/proj/sx_phot/results/deepfield_xmatch_20261110/` |
+
+Hand-off samples: `/ar0/SPHEREX/bulkphot/tars4_v0/samples/lecture_1e4/`
+(10,000 random tars4_v0 stars with n_good > 0, seed 20261115, built
+2026-11-15 for a lecture: stars.parquet with metadata and the 76-bin
+spectrum, bins.parquet, rows.parquet with every per-image row, README).
 
 Run-dir layout:
 
@@ -66,6 +72,8 @@ python drivers/materialize_bulk_run.py --run-dir <run> --out-dir <run>/csv
 python drivers/materialize_bulk_run.py --run-dir <run> --out-dir <run>/qa_sample/csv --sample 200
 # QA plots from a materialized run
 python drivers/plot_bulk_qa.py --csv-dir <run>/csv --out-dir <run>/qa
+# a self-contained hand-off sample (stars + 76-bin spectra + raw rows)
+python drivers/export_bulk_sample.py --run-dir <run> --tars <tars_stars.parquet> --n 10000 --out-dir <dir>
 # in Python
 from sx_phot.bulk_products import load_star_rows, to_legacy_frame
 ```
@@ -77,12 +85,54 @@ nightly image download to add new weeks).  See `scripts/README.txt`.
 ## Images and index
 
 - Level-2 MEF mirror: `/ar0/SPHEREX/spherex_l2/<week_cam>/<ver>/<det>/`
-  (66 MB each; qr2 through 2026W29, qr3 from 2026W30; downloaded nightly
-  at 03:00 by `scripts/run_get_spherex_daily.sh`).
+  (66 MB each; downloaded nightly at 03:00 by
+  `scripts/run_get_spherex_daily.sh`).  Releases on disk, told apart by
+  the version dir (`scripts/LOGS/state/dirs_<tag>.txt`):
+  - qr2: 2025W17_4B-2026W29_2A, l2b-v20..v25, PSF cube (1,367,330
+    files).  Superseded; IRSA dropped it from ObsCore on 2026-11-12 and
+    keeps it downloadable only to 2027-02.  The tail weeks 2026W20_2A-
+    2026W29_2A (l2b-v25, 209,674 files, 14.95 TB) were deleted on
+    2026-11-14 23:50-23:58 after their qr3 copies verified by size
+    (`scripts/retire_superseded_weeks.py`, log
+    `scripts/LOGS/retire_qr2_20261113.log`, record
+    `scripts/LOGS/state/retired_qr2.txt`), so qr2 on disk is now
+    2025W17_4B-2026W20_1A (1,158,656 Level-2 files).  The index keeps
+    rows for the deleted weeks with a null `path`.  The rest goes
+    once the DR1 re-runs are checked.
+  - DR1 (release code 10): 2025W17_4B-2026W20_1A, l2b-v27 (VERSION
+    7.0.5), EPSF table like qr3, no PSF cube; 1,179,406 files, 76.9 TB
+    (22,144 exposures that qr2 lacked, in `l2b_retry-v27-*` dirs).  Pull
+    ran 2026-11-13 to 2026-11-25 04:40 (unit sx-getdr1, then the nightly
+    cron run after an OOM kill on 2026-11-22); complete, every file
+    verified by size by the 2026-11-26 and 2026-11-27 nightly runs
+    ("0 to download").  dr1 is now in SKIP_TAGS (frozen).  Indexed
+    2026-11-28.
+  - qr3: 2026W20_2A on (45 weeks to 2026W42_2A as of 2026-11-27),
+    l2b-v27.  Its first 19 weeks (2026W20_2A-
+    2026W29_2A, 208,681 files, 13.6 TB) reprocess the qr2 tail and are
+    pulled with DR1.  DR1 + qr3 is the uniformly processed set; they
+    join at MJD 61174.5.
 - Image index: `/ar0/SPHEREX/index/image_index.parquet` (one row per
-  obs_id and detector: path, footprint, times, release) built by
-  `drivers/build_image_index.py` from an IRSA ObsCore dump; snapshots
-  `/ar0/SPHEREX/index/obscore_*.csv` are reused if IRSA is down.
+  obs_id, detector and release: path, footprint, times, `qr` = release
+  code, qrN -> N, drN -> 9 + N) built by `drivers/build_image_index.py`
+  from an IRSA ObsCore dump (collections spherex_dr1, spherex_dr1_deep,
+  spherex_qr3, spherex_qr3_deep); pass
+  `--extra-obscore-csv /ar0/SPHEREX/index/obscore_20261102.csv` to keep
+  the qr2 rows.  Snapshots `/ar0/SPHEREX/index/obscore_*.csv` are
+  reused if IRSA is down.  The `_deep` collections mark deep-field
+  images.
+  Rebuilt 2026-11-28 (snapshots obscore_20261128.csv +
+  obscore_20261102.csv for qr2): 3,038,970 rows, 2,830,296 local.
+
+  | qr | rows | local | weeks |
+  |---|---|---|---|
+  | 2 | 1,367,330 | 1,158,656 | 2025W17_4B-2026W29_2A |
+  | 3 | 492,234 | 492,234 | 2026W20_2A-2026W42_2A |
+  | 10 | 1,179,406 | 1,179,406 | 2025W17_4B-2026W20_1A |
+
+  The 208,674 non-local rows are the deleted qr2 tail (2026W20_2A-
+  2026W29_2A); filter on `path.notna()`, as bulk_phot does.  The
+  previous index is kept as `image_index_20261104_qr2qr3.parquet`.
 
 ## TARS catalogs
 
@@ -105,13 +155,15 @@ nightly image download to add new weeks).  See `scripts/README.txt`.
 
 ## Gaia DR3 slim copy
 
-`/ar0/GAIA/gaia_dr3_slim/` (fetch restarted 2026-11-10 21:31, ~18 h; check
-`manifest.csv` and `fetch.log`): source_id, ra, dec, pmra, pmdec,
-phot_g_mean_mag for all 1.81e9 Gaia DR3 sources as parquet parts
-sorted by source_id (HEALPix order), built by
-`drivers/fetch_gaia_slim.py` from the Heidelberg ARI TAP mirror.
-Cone search: `sx_phot.gaia_slim.GaiaSlim(dir).cone(ra, dec, r_arcsec)`.
-Complete when the last manifest row has fewer than 10,000,000 rows.
+`/ar0/GAIA/gaia_dr3_slim/` (complete 2026-11-11 15:03; 182 parts,
+1,811,709,771 rows = all of Gaia DR3, 62 GB): source_id, ra, dec, pmra,
+pmdec, phot_g_mean_mag as parquet parts sorted by source_id (HEALPix
+order), built by `drivers/fetch_gaia_slim.py` from the Heidelberg ARI
+TAP mirror.  Cone search:
+`sx_phot.gaia_slim.GaiaSlim(dir).cone(ra, dec, r_arcsec)` (0.1-0.6 s
+for 60 arcsec).  `/ar0/GAIA/gaia_dr3_slim_bad_floatids_20261110/` holds
+the first, corrupt attempt (ids rounded through float64; 6 GB) and can
+be deleted.
 
 ## Viewer
 
@@ -173,8 +225,11 @@ complete.  No SED fits (sx-viz) for tars4 yet.
   carry about 2% extra per-visit scatter.  The qr2 cube is too broad.
   Prefer aperture fluxes for bright stars
   (`.../deepfield_xmatch_20261110/epsf/README.md`).
-- qr2 and qr3 use different calibrations; never mix them in one time
-  series (the `qr` column separates them).
+- qr2 and DR1/qr3 use different calibrations (gain, zodi, ePSF); never
+  mix qr2 with the others in one time series (the `qr` column separates
+  them; DR1 is 10).  The same exposure appears under qr2 and DR1 with
+  different image_keys.  Every bulk run listed above is on qr2 + qr3
+  and is to be redone on DR1 + qr3.
 - The IRSA PSF zone-header error (XCTR/YCTR swapped in VERSION
   6.4-6.5.5) was repaired in place on the mirror on 2026-11-11 (all
   870,957 qr2 files through 2026W06 now carry `+psffix1`; a repaired
