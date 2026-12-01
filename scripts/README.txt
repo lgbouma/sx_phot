@@ -6,19 +6,33 @@ get_spherex.sh:  Use s5cmd to pull all LVF images from AWS.  These are the
   (2025/04/20).  Produces ~1.6Tb/wk in images, or ~100Tb/yr +change.  Scale by
   your time of download.
 
-  Release prefixes (updated 2026-11-01): IRSA ships each quick release under its
-  own S3 prefix (qr2/level2/ ended at 2026W29; qr3/level2/ began at 2026W30 on
-  2026-09-16 with new calibrations).  The script discovers every qr*/ prefix
-  in the bucket and mirrors all of them into the same DEST tree, so a future
-  qr4/ is picked up automatically.  Config knobs (env or edit the script):
-    - SKIP_TAGS="qr2"      frozen releases: checked for new week dirs (cheap)
+  Release prefixes (updated 2026-11-13): IRSA ships each release under its
+  own S3 prefix: quick releases qr2/ (2025W17_4B-2026W29_2A, frozen), qr3/
+  (2026W20_2A on; its first 19 weeks reprocess the qr2 tail) and the data
+  release dr1/ (2025W17_4B-2026W20_1A, the reprocessing of the qr2 weeks;
+  released 2026-11-12).  DR1 + qr3 is the uniformly processed set (l2b-v27).
+  The script discovers every qr*/ and dr*/ prefix and mirrors all of them
+  into the same DEST tree (<week>/<version>/<det>/; versions never collide),
+  recording each tag's <week>/<version> dirs in LOGS/state/dirs_<tag>.txt
+  for sx_phot.image_index (release codes: qrN = N, drN = 9 + N, dr1 = 10).
+  Config knobs (env or edit the script):
+    - SKIP_TAGS="qr2 dr1"  frozen releases: checked for new week dirs (cheap)
                            but not re-listed / re-compared / re-downloaded.
     - DOWNLOAD_BACKFILL=0  weeks that reappear in a later prefix (i.e. a
                            reprocessing of weeks already on disk, ~100 TB for
                            the full mission) are reported but NOT downloaded
-                           unless this is 1.  Note QR2 and QR3 calibrations
-                           differ; do not mix them in one time series.
+                           unless this is 1 or the tag is in BACKFILL_TAGS.
+    - BACKFILL_TAGS="dr1 qr3"  tags whose backfilled weeks are downloaded.
+                           Note qr2 and DR1/qr3 calibrations differ; do not
+                           mix them in one time series.
     - DRY_RUN=1            everything except the s5cmd download.
+  Retiring a superseded release: scripts/retire_superseded_weeks.py
+  verifies every file of the new release in the given weeks (size match
+  against sizes_keys_<new>_<date>.txt), and only then removes the old
+  tag's dirs for those weeks (from LOGS/state/dirs_<old>.txt, appended to
+  LOGS/state/retired_<old>.txt).  It can wait for a marker line in the
+  mirror log first ("7) s5cmd finished for <tag>."); --dry-run reports
+  without removing.  Rebuild the image index afterwards.
   Email alerts go to ALERT_TO (via sendmail, like ~/bin/check_ar0_disk.sh) when
   a new qr*/ prefix appears, when backfilled weeks are detected (once per week
   dir), or when a frozen prefix unexpectedly gains weeks.

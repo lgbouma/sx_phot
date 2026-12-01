@@ -2,19 +2,25 @@
 #
 # Mirror SPHEREx Level-2 spectral images from the IRSA S3 bucket into DEST.
 #
-# For every quick-release prefix in the bucket (qr2/, qr3/, qr4/, ...):
+# For every release prefix in the bucket (quick releases qr2/, qr3/, ... and
+# data releases dr1/, dr2/, ...; rank qrN = N, drN = 9 + N, so dr1 = 10 as in
+# sx_phot.image_index):
 #   1. Cheap non-recursive listing of <tag>/level2/ -> set of week dirs
 #      (e.g. 2026W30_1B), diffed against persistent LOGS/state/weeks_<tag>.txt.
-#   2. BACKFILL detection: weeks in qrN that were already released under some
-#      earlier qrM.  A full reprocessing of the mission is ~100 TB and mixes
-#      calibrations with data already on disk, so backfilled weeks are
-#      reported (log + email) but NOT downloaded unless DOWNLOAD_BACKFILL=1.
+#   2. BACKFILL detection: weeks in a tag that were already released under a
+#      lower-ranked tag.  A full reprocessing of the mission is ~100 TB and
+#      mixes calibrations with data already on disk, so backfilled weeks are
+#      reported (log + email) but NOT downloaded unless DOWNLOAD_BACKFILL=1 or
+#      the tag is listed in BACKFILL_TAGS.
 #   3. Unless the tag is in SKIP_TAGS (frozen releases): one recursive LIST
 #      pass, local size comparison, and an s5cmd manifest download of only
-#      the missing / size-mismatched files.
+#      the missing / size-mismatched files.  The <week>/<version> dirs seen
+#      in the listing are recorded in LOGS/state/dirs_<tag>.txt, which is
+#      how sx_phot.image_index tells releases apart when a week holds
+#      several versions (qr2 next to dr1, qr2 next to qr3).
 #
 # Alerts (email via sendmail, same mechanism as ~/bin/check_ar0_disk.sh):
-#   - a never-before-seen qr*/ prefix appears
+#   - a never-before-seen qr*/ or dr*/ prefix appears
 #   - backfilled weeks appear in a prefix (once per week dir)
 #   - a frozen (SKIP_TAGS) prefix unexpectedly gains new week dirs
 #
@@ -30,10 +36,14 @@ S5CMD="${S5CMD:-s5cmd}"               # override via env if desired
 AWS_REGION="us-east-1"
 # Frozen releases: still checked for new week dirs (cheap, seconds), but not
 # re-listed recursively, re-compared, or re-downloaded.  Space separated.
-SKIP_TAGS="${SKIP_TAGS:-qr2}"
+SKIP_TAGS="${SKIP_TAGS:-qr2 dr1}"
 # Set DOWNLOAD_BACKFILL=1 to also download weeks that were already released
 # under an earlier prefix (e.g. a qr3 reprocessing of the qr2 weeks).
 DOWNLOAD_BACKFILL="${DOWNLOAD_BACKFILL:-0}"
+# Tags whose backfilled weeks ARE downloaded (space separated): DR1 is the
+# reprocessing of the qr2 weeks and qr3 reprocessed 2026W20_2A-2026W29_2A;
+# together they are the uniformly processed set (2026-11-13).
+BACKFILL_TAGS="${BACKFILL_TAGS:-dr1 qr3}"
 # Set DRY_RUN=1 to do everything except the s5cmd download.
 DRY_RUN="${DRY_RUN:-0}"
 # Email alerts
@@ -67,6 +77,14 @@ in_list() {  # needle, haystack (space separated)
   return 1
 }
 
+tag_rank() {  # qrN -> N, drN -> 9 + N (the release code of image_index)
+  case "$1" in
+    qr*) echo "${1#qr}" ;;
+    dr*) echo $(( 9 + ${1#dr} )) ;;
+    *) echo 0 ;;
+  esac
+}
+
 if ! command -v "$S5CMD" >/dev/null 2>&1; then
   echo "error: s5cmd not found in PATH. Install it and retry." >&2
   exit 1
@@ -88,12 +106,13 @@ fi
 # ---------------------------------------------------------------------------
 # 0) Discover quick-release prefixes
 # ---------------------------------------------------------------------------
-log "0) Discovering qr*/ prefixes in s3://$BUCKET/ ..."
-TAGS=$("$AWS_CLI" s3 ls "s3://$BUCKET/" --no-sign-request --region "$AWS_REGION" \
-       | awk '$1=="PRE" && $2 ~ /^qr[0-9]+\/$/ {sub("/","",$2); print $2}' \
-       | sort -V)
+log "0) Discovering qr*/ and dr*/ prefixes in s3://$BUCKET/ ..."
+# Quick releases first (current data lands before a long data-release pull).
+ALL_TAGS=$("$AWS_CLI" s3 ls "s3://$BUCKET/" --no-sign-request --region "$AWS_REGION" \
+       | awk '$1=="PRE" && $2 ~ /^(qr|dr)[0-9]+\/$/ {sub("/","",$2); print $2}')
+TAGS=$( { echo "$ALL_TAGS" | grep '^qr' | sort -V; echo "$ALL_TAGS" | grep '^dr' | sort -V; } | sed '/^$/d')
 if [ -z "$TAGS" ]; then
-  echo "error: no qr*/ prefixes found in s3://$BUCKET/" >&2
+  echo "error: no qr*/ or dr*/ prefixes found in s3://$BUCKET/" >&2
   exit 1
 fi
 log "   found: $(echo $TAGS)   (frozen: ${SKIP_TAGS:-none})"
@@ -110,7 +129,8 @@ for tag in $TAGS; do
       { echo "A new SPHEREx release prefix s3://$BUCKET/$tag/ appeared on $(date)."
         echo "get_spherex.sh will start mirroring $tag/level2/ automatically."
         echo "If it is a full reprocessing, expect BACKFILL alerts next; those"
-        echo "weeks are not downloaded unless DOWNLOAD_BACKFILL=1."
+        echo "weeks are not downloaded unless DOWNLOAD_BACKFILL=1 or the"
+        echo "tag is in BACKFILL_TAGS (now: ${BACKFILL_TAGS:-none})."
       } | send_alert "[SPHEREx] new release prefix $tag in $BUCKET"
     fi
   fi
@@ -123,7 +143,11 @@ summary=""
 # ---------------------------------------------------------------------------
 for tag in $TAGS; do
   PREFIX="$tag/level2/"                 # trailing slash
-  tagnum="${tag#qr}"
+  tagrank=$(tag_rank "$tag")
+  dl_backfill=0
+  if [ "$DOWNLOAD_BACKFILL" = "1" ] || in_list "$tag" "$BACKFILL_TAGS"; then
+    dl_backfill=1
+  fi
   WEEKS_F="$STATEDIR/weeks_${tag}.txt"  # persistent union of week dirs seen
   touch "$WEEKS_F"
   log "== $tag : s3://$BUCKET/$PREFIX =="
@@ -145,10 +169,10 @@ for tag in $TAGS; do
   # 2) backfill detection: weeks in this tag already released by an earlier tag
   BACKFILL_F="$LOGDIR/backfill_${tag}_${DATESTAMP}.txt"
   : > "$BACKFILL_F"
-  for prev in "$STATEDIR"/weeks_qr*.txt; do
+  for prev in "$STATEDIR"/weeks_*.txt; do
     [ -e "$prev" ] || continue
-    pt=$(basename "$prev" .txt); pt=${pt#weeks_}; pn=${pt#qr}
-    [ "$pn" -lt "$tagnum" ] || continue
+    pt=$(basename "$prev" .txt); pt=${pt#weeks_}; pn=$(tag_rank "$pt")
+    [ "$pn" -lt "$tagrank" ] || continue
     comm -12 "$CUR_WEEKS_F" <(sort "$prev") >> "$BACKFILL_F" || true
   done
   sort -u -o "$BACKFILL_F" "$BACKFILL_F"
@@ -167,13 +191,14 @@ for tag in $TAGS; do
         echo "$unalerted"
         echo
         echo "Total backfilled weeks in $tag so far: $nback"
-        if [ "$DOWNLOAD_BACKFILL" = "1" ]; then
-          echo "DOWNLOAD_BACKFILL=1 is set: these ARE being downloaded."
+        if [ "$dl_backfill" = "1" ]; then
+          echo "Backfill download is on for $tag: these ARE being downloaded."
         else
-          echo "These weeks are NOT being downloaded (DOWNLOAD_BACKFILL=0)."
+          echo "These weeks are NOT being downloaded (DOWNLOAD_BACKFILL=0 and"
+          echo "$tag not in BACKFILL_TAGS)."
           echo "A full reprocessing of the mission is ~100 TB.  To pull it:"
           echo "  cd $(pwd) && DOWNLOAD_BACKFILL=1 ./get_spherex.sh"
-          echo "or set DOWNLOAD_BACKFILL=1 in get_spherex.sh for the cron job."
+          echo "or add $tag to BACKFILL_TAGS in get_spherex.sh for the cron job."
         fi
         echo; df -h "$DEST"
       } | send_alert "[SPHEREx] BACKFILL detected in $tag ($nback weeks)"
@@ -210,6 +235,12 @@ for tag in $TAGS; do
   fi
   nobj=$(wc -l < "$LIST_F")
   log "      $nobj objects, $(awk '{s+=$3} END{printf "%.2f", s/1e12}' "$LIST_F") TB in $PREFIX"
+  # record the <week>/<version> dirs of this tag (release map for the index)
+  DIRS_F="$STATEDIR/dirs_${tag}.txt"
+  touch "$DIRS_F"
+  awk '{n=split($4, a, "/"); if (n >= 5) print a[3] "/" a[4]}' "$LIST_F" \
+    | sort -u | sort -u - "$DIRS_F" -o "$DIRS_F"
+  log "      $(wc -l < "$DIRS_F") week/version dirs recorded in $DIRS_F"
 
   # 5) parse list -> size<TAB>key, optionally excluding backfilled weeks
   if [ -s "$SIZES_KEYS_F" ]; then
@@ -223,7 +254,7 @@ for tag in $TAGS; do
       for(i=5;i<=NF;i++){ key = key " " $i }
       printf("%s\t%s\n", size, key)
     }' "$LIST_F" > "$SIZES_KEYS_F"
-    if [ "$nback" -gt 0 ] && [ "$DOWNLOAD_BACKFILL" != "1" ]; then
+    if [ "$nback" -gt 0 ] && [ "$dl_backfill" != "1" ]; then
       nbefore=$(wc -l < "$SIZES_KEYS_F")
       awk -F'\t' -v pfx="$PREFIX" '
         NR==FNR { skip[$1]=1; next }
@@ -231,7 +262,7 @@ for tag in $TAGS; do
           if (!(a[1] in skip)) print }
       ' "$BACKFILL_F" "$SIZES_KEYS_F" > "$SIZES_KEYS_F.tmp"
       mv "$SIZES_KEYS_F.tmp" "$SIZES_KEYS_F"
-      log "      excluded $((nbefore - $(wc -l < "$SIZES_KEYS_F"))) backfilled objects (DOWNLOAD_BACKFILL=0)"
+      log "      excluded $((nbefore - $(wc -l < "$SIZES_KEYS_F"))) backfilled objects (backfill download off for $tag)"
     fi
   fi
 

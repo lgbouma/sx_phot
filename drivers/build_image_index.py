@@ -5,6 +5,9 @@ Usage:
     python drivers/build_image_index.py                  # fetch + build
     python drivers/build_image_index.py --obscore-csv X  # reuse snapshot
     python drivers/build_image_index.py --no-fetch       # headers only
+    # add the last snapshot that still lists qr2 (IRSA dropped it for DR1)
+    python drivers/build_image_index.py --extra-obscore-csv \
+        /ar0/SPHEREX/index/obscore_20261102.csv
 """
 
 from __future__ import annotations
@@ -27,6 +30,9 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--store-root", default=str(DEFAULT_STORE))
     parser.add_argument("--obscore-csv", default=None,
                         help="Reuse an existing ObsCore snapshot CSV.")
+    parser.add_argument("--extra-obscore-csv", action="append", default=[],
+                        help="Older snapshot whose rows are added for "
+                             "releases the current one lacks (repeatable).")
     parser.add_argument("--no-fetch", action="store_true",
                         help="Do not download a snapshot; headers only.")
     parser.add_argument(
@@ -52,6 +58,7 @@ def main() -> None:
         state_dir=Path(args.state_dir),
         nproc=args.nproc,
         fetch=not args.no_fetch,
+        extra_obscore_csv=[Path(p) for p in args.extra_obscore_csv],
     )
 
 

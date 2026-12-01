@@ -52,6 +52,10 @@ FNAME_RE = re.compile(
 )
 CAM_CODES = {"A": 0, "B": 1, "C": 2, "D": 3}
 CAM_LETTERS = {v: k for k, v in CAM_CODES.items()}
+# Release codes (the ``qr`` column and the leading field of image_key):
+# quick release qrN -> N, data release drN -> DR_OFFSET + N (DR1 = 10).
+DR_OFFSET = 9
+RELEASE_RE = re.compile(r"(?:^|_)(qr|dr)(\d+)(?=_|$)")
 
 INDEX_COLUMNS = [
     "image_key", "obs_id", "det", "qr", "week_cam", "ver", "path",
@@ -65,13 +69,36 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Keys and filenames
 # ---------------------------------------------------------------------------
+def release_code(tag: str) -> Optional[int]:
+    """Release code of a tag or ObsCore collection name.
+
+    Args:
+        tag: ``qr2``, ``dr1``, ``spherex_dr1_deep``, ``local_qr3``, ...
+
+    Returns:
+        qrN -> N, drN -> DR_OFFSET + N (so dr1 -> 10); None if neither
+        appears.
+    """
+    m = RELEASE_RE.search(str(tag))
+    if m is None:
+        return None
+    n = int(m.group(2))
+    return n if m.group(1) == "qr" else DR_OFFSET + n
+
+
+def release_tag(code: int) -> str:
+    """Inverse of ``release_code``: 2 -> ``qr2``, 10 -> ``dr1``."""
+    code = int(code)
+    return f"dr{code - DR_OFFSET}" if code > DR_OFFSET else f"qr{code}"
+
+
 def encode_image_key(obs_id: str, det: int, qr: int) -> int:
     """Encode (obs_id, detector, release) into a decodable int64 key.
 
     Args:
         obs_id: ObsCore observation id, e.g. ``2025W19_2B_0422_1``.
         det: Detector number 1-6.
-        qr: Quick-release number, e.g. 2 for ``qr2``.
+        qr: Release code (``release_code``): 2 for qr2, 10 for DR1.
 
     Returns:
         Integer key with digit fields qr|yy|ww|half|cam|obs(4)|dither|det.
@@ -220,7 +247,7 @@ def parse_obscore_snapshot(csv_path: Path) -> pd.DataFrame:
     )
     n0 = len(df)
     det = df["energy_bandpassname"].astype(str).str.extract(r"D(\d)$")[0]
-    qr = df["obs_collection"].astype(str).str.extract(r"qr(\d+)")[0]
+    qr = df["obs_collection"].map(release_code)
     ok_id = df["obs_id"].astype(str).str.match(OBS_ID_RE)
     keep = det.notna() & qr.notna() & ok_id
     df = df[keep].copy()
@@ -305,25 +332,60 @@ def scan_local_store(root: Path = DEFAULT_STORE) -> pd.DataFrame:
 
 
 def load_week_tags(state_dir: Path = DEFAULT_STATE_DIR) -> dict[str, int]:
-    """Map week_cam -> lowest release number from get_spherex.sh state.
+    """Map week_cam -> lowest release code from get_spherex.sh state.
 
     Args:
-        state_dir: Directory containing ``weeks_qr<N>.txt`` files.
+        state_dir: Directory containing ``weeks_<tag>.txt`` files.
 
     Returns:
-        Dict week_cam -> qr number (empty if no state files exist).
+        Dict week_cam -> release code (empty if no state files exist).
     """
     out: dict[str, int] = {}
     state_dir = Path(state_dir)
     if not state_dir.exists():
         return out
-    for p in sorted(state_dir.glob("weeks_qr*.txt")):
-        m = re.search(r"weeks_qr(\d+)\.txt$", p.name)
-        if m is None:
-            continue
-        qr = int(m.group(1))
+    tags = []
+    for p in state_dir.glob("weeks_*.txt"):
+        code = release_code(p.stem[len("weeks_"):])
+        if code is not None:
+            tags.append((code, p))
+    for code, p in sorted(tags):
         for line in p.read_text().split():
-            out.setdefault(line.strip(), qr)
+            out.setdefault(line.strip(), code)
+    return out
+
+
+def load_dir_tags(
+    state_dir: Path = DEFAULT_STATE_DIR,
+) -> dict[tuple[str, str], int]:
+    """Map (week_cam, ver) -> release code from get_spherex.sh state.
+
+    ``dirs_<tag>.txt`` lists the ``<week_cam>/<ver>`` directories seen
+    in a tag's S3 listing.  A week can hold several versions from
+    different releases (qr2 next to dr1), so the version directory, not
+    the week, decides the release.  A dir listed under several tags maps
+    to the lowest code.
+
+    Args:
+        state_dir: Directory containing ``dirs_<tag>.txt`` files.
+
+    Returns:
+        Dict (week_cam, ver) -> release code (empty if no files exist).
+    """
+    out: dict[tuple[str, str], int] = {}
+    state_dir = Path(state_dir)
+    if not state_dir.exists():
+        return out
+    tags = []
+    for p in state_dir.glob("dirs_*.txt"):
+        code = release_code(p.stem[len("dirs_"):])
+        if code is not None:
+            tags.append((code, p))
+    for code, p in sorted(tags):
+        for line in p.read_text().split():
+            parts = line.strip().split("/")
+            if len(parts) == 2:
+                out.setdefault((parts[0], parts[1]), code)
     return out
 
 
@@ -412,8 +474,14 @@ def build_image_index(
     state_dir: Path = DEFAULT_STATE_DIR,
     nproc: int = 32,
     fetch: bool = True,
+    extra_obscore_csv: Sequence[Path] = (),
 ) -> pd.DataFrame:
     """Build the image index from ObsCore plus the local store.
+
+    Each local file gets its release from the ``<week_cam>/<ver>``
+    directory (``load_dir_tags``; the week alone as a fallback) and is
+    joined to the ObsCore row of the same (obs_id, det, release).  Files
+    with no ObsCore row are indexed from their headers.
 
     Args:
         store_root: Local Level-2 store root.
@@ -421,9 +489,14 @@ def build_image_index(
             is True a new snapshot is downloaded into the index directory.
         out_parquet: Output parquet path (default
             ``/ar0/SPHEREX/index/image_index.parquet``).
-        state_dir: get_spherex.sh state directory (release tags per week).
+        state_dir: get_spherex.sh state directory (release tags per week
+            and per version directory).
         nproc: Processes for header reads of files missing from ObsCore.
         fetch: Whether to download a snapshot when ``obscore_csv`` is None.
+        extra_obscore_csv: Older snapshots whose rows are added for
+            (obs_id, det, release) triples the main snapshot lacks, e.g.
+            the last snapshot with the qr2 collection after IRSA dropped
+            it for DR1.
 
     Returns:
         The index DataFrame (also written to parquet).
@@ -448,40 +521,42 @@ def build_image_index(
                 "from it are indexed from their headers.",
                 exc, obscore_csv,
             )
-    obs = (
-        parse_obscore_snapshot(obscore_csv)
-        if obscore_csv is not None
-        else pd.DataFrame()
-    )
+    frames = [parse_obscore_snapshot(obscore_csv)] if obscore_csv else []
+    for extra in extra_obscore_csv:
+        frames.append(parse_obscore_snapshot(extra))
+    obs = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    if len(obs):
+        n0 = len(obs)
+        obs = obs.drop_duplicates(["obs_id", "det", "qr"], keep="first")
+        if len(obs) < n0:
+            log.info("ObsCore: %d rows after merging %d snapshots",
+                     len(obs), len(frames))
 
     local = scan_local_store(store_root)
     week_tags = load_week_tags(state_dir)
+    dir_tags = load_dir_tags(state_dir)
+    default = max(week_tags.values()) if week_tags else 0
+    local["qr"] = [
+        dir_tags.get((w, v), week_tags.get(w, default))
+        for w, v in zip(local["week_cam"], local["ver"])
+    ]
+    if len(local) and not dir_tags:
+        log.warning("No dirs_<tag>.txt state: releases assigned per week")
 
     if len(obs):
-        # Attach local paths.  A local (obs_id, det) joins to the lowest
-        # release row when several releases list the same image.
-        obs = obs.sort_values(["obs_id", "det", "qr"]).reset_index(drop=True)
-        first = ~obs.duplicated(["obs_id", "det"], keep="first")
-        n_multi = int((~first).sum())
-        if n_multi:
-            log.warning(
-                "%d (obs_id, det) pairs appear under several releases; "
-                "local files are attached to the lowest release", n_multi,
-            )
-        joined = obs[first].merge(
-            local[["obs_id", "det", "ver", "path"]],
-            on=["obs_id", "det"], how="left",
+        # Attach local paths by (obs_id, det, release); the same image
+        # under two releases (qr2 and dr1) gives two rows and two files.
+        obs = obs.merge(
+            local[["obs_id", "det", "qr", "ver", "path"]],
+            on=["obs_id", "det", "qr"], how="left",
         )
-        rest = obs[~first].copy()
-        rest["ver"] = None
-        rest["path"] = None
-        obs = pd.concat([joined, rest], ignore_index=True)
-        have = set(zip(obs["obs_id"], obs["det"]))
+        have = set(zip(obs["obs_id"], obs["det"], obs["qr"]))
     else:
         have = set()
 
     missing = local[
-        [(o, d) not in have for o, d in zip(local["obs_id"], local["det"])]
+        [(o, d, q) not in have
+         for o, d, q in zip(local["obs_id"], local["det"], local["qr"])]
     ]
     if len(missing):
         log.info("%d local files are not in ObsCore; indexing from headers",
@@ -489,13 +564,10 @@ def build_image_index(
         hdr = index_from_headers(list(missing["path"]), nproc=nproc)
         if len(hdr):
             hdr = hdr.merge(
-                local[["path", "ver", "week_cam"]], on="path", how="left"
+                local[["path", "ver", "week_cam", "qr"]], on="path",
+                how="left",
             )
-            hdr["qr"] = [
-                week_tags.get(w, max(week_tags.values()) if week_tags else 0)
-                for w in hdr["week_cam"]
-            ]
-            hdr["collection"] = [f"local_qr{q}" for q in hdr["qr"]]
+            hdr["collection"] = [f"local_{release_tag(q)}" for q in hdr["qr"]]
             hdr["image_key"] = [
                 encode_image_key(o, d, q)
                 for o, d, q in zip(hdr["obs_id"], hdr["det"], hdr["qr"])
@@ -638,8 +710,11 @@ __all__ = [
     "fetch_obscore_snapshot",
     "images_containing",
     "index_from_headers",
+    "load_dir_tags",
     "load_image_index",
     "parse_filename",
+    "release_code",
+    "release_tag",
     "parse_obscore_snapshot",
     "scan_local_store",
     "shard_name",
